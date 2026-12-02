@@ -95,4 +95,62 @@
             @test isequal(parsed.N, ts.N)
         end
     end
+
+    @testset "Undefined network values (allownan)" begin
+        # Some field solvers write `nan` for a network value that is undefined
+        # at one frequency. `allownan=true` reads such a value as NaN; the
+        # default continues to reject it. Frequencies, noise data, option-line
+        # and reference values, and `inf` are rejected in both cases.
+        oneport = "# GHz S MA R 50\n1.0 0.5 10\n2.0   nan   nan\n3.0 0.3 30\n"
+        @test_throws ErrorException("\"nan\" is not a decimal number, on the line: 2.0   nan   nan") parsefile(oneport)
+        ts = Touchstone.touchstone_parse(IOBuffer(oneport); allownan=true)
+        @test ts.f == [1e9, 2e9, 3e9]
+        @test ts.numberofports == 1 && ts.numberoffrequencies == 3
+        @test isequal(ts.N[1,1,2], complex(NaN, NaN))
+        # The other frequencies are unaffected.
+        finite = parsefile("# GHz S MA R 50\n1.0 0.5 10\n3.0 0.3 30\n")
+        @test ts.N[:,:,[1,3]] == finite.N
+
+        # The token is case insensitive and may carry a sign; one undefined
+        # component makes the complex entry undefined in every representation.
+        for format in ("RI", "MA", "DB"), (a, b) in (("NaN", "0.1"), ("0.1", "-nan"), ("+NAN", "nan"))
+            parsed = Touchstone.touchstone_parse(IOBuffer("# GHz S $format R 50\n1.0 $a $b\n"); allownan=true)
+            @test isequal(parsed.N[1], complex(NaN, NaN))
+        end
+
+        # Normalized parameters, two-port order, version 2 records and
+        # triangular matrices keep the position of the undefined entry.
+        z = Touchstone.touchstone_parse(IOBuffer("# GHz Z RI R 50\n1.0 nan nan\n2.0 2 0\n"); allownan=true)
+        @test isequal(z.N[1], complex(NaN, NaN)) && z.N[2] == 100
+        twoport = Touchstone.touchstone_parse(IOBuffer("# GHz S RI R 50\n1 .1 0 nan nan .3 0 .4 0\n"); allownan=true)
+        @test isequal(twoport.N[2,1,1], complex(NaN, NaN))
+        @test twoport.N[[1,3,4]] == [.1, .3, .4]
+        v2 = "[Version] 2.0\n# GHz S RI R 50\n[Number of Ports] 2\n[Two-Port Data Order] 12_21\n[Number of Frequencies] 1\n[Matrix Format] Lower\n[Network Data]\n1 .1 0\nnan nan .4 0\n[End]\n"
+        @test_throws ErrorException parsefile(v2)
+        lower = Touchstone.touchstone_parse(IOBuffer(v2); allownan=true)
+        @test isequal(lower.N[2,1,1], complex(NaN, NaN)) && isequal(lower.N[1,2,1], complex(NaN, NaN))
+        @test lower.N[1,1,1] == .1 && lower.N[2,2,1] == .4
+
+        # touchstone_load accepts the same keyword.
+        mktempdir() do dir
+            file = joinpath(dir, "undefined.s1p")
+            write(file, oneport)
+            @test_throws ErrorException touchstone_load(file)
+            @test isequal(touchstone_load(file; allownan=true).N, ts.N)
+        end
+
+        # Only network parameter values may be undefined.
+        noise = "# GHz S MA R 50\n2 .95 -26 3.57 157 .04 76 .66 -14\n22 .60 -144 1.30 40 .14 40 .56 -85\n"
+        for (text, message) in [
+                ("# GHz S RI R 50\nnan 0.5 0.1\n2.0 0.4 0.2\n", "The network data frequency NaN is not a finite, nonnegative number on the line: nan 0.5 0.1"),
+                ("# GHz S RI R 50\n1.0 inf 0.1\n", "\"inf\" is not a decimal number, on the line: 1.0 inf 0.1"),
+                ("# GHz S RI R 50\n1.0 nano 0.1\n", "\"nano\" is not a decimal number, on the line: 1.0 nano 0.1"),
+                (noise * "4 .7 nan 69 .38\n", "\"nan\" is not a decimal number, on the line: 4 .7 nan 69 .38"),
+                ("# GHz S RI R nan\n1.0 0.5 0.1\n", "R in the option line must be followed by a positive number of ohms: # ghz s ri r nan")]
+            @test_throws ErrorException(message) Touchstone.touchstone_parse(IOBuffer(text); allownan=true)
+        end
+
+        # An undefined value is readable but is not written back.
+        untouched(io -> Touchstone.touchstone_write(io, ts))
+    end
 end

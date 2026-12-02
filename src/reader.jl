@@ -172,11 +172,39 @@ function parsedecimal(token::AbstractString, line::AbstractString)
     return value
 end
 
+"""
+    isnantoken(token::AbstractString)
+
+Return `true` if `token` is `nan` with an optional sign, in any letter case.
+Such a token is not a decimal number; see [`isdecimal`](@ref). Network data
+accept it only when reading with `allownan=true`.
+
+# Examples
+```jldoctest
+julia> Touchstone.isnantoken.(["nan", "-NaN", "+nan", "nano", "inf", "0"])
+6-element BitVector:
+ 1
+ 1
+ 1
+ 0
+ 0
+ 0
+```
+"""
+function isnantoken(token::AbstractString)
+    bytes = codeunits(token)
+    n = length(bytes)
+    i = n == 4 && bytes[1] in (0x2b, 0x2d) ? 2 : 1
+    return n == i + 2 && bytes[i] | 0x20 == 0x6e && bytes[i+1] | 0x20 == 0x61 &&
+        bytes[i+2] | 0x20 == 0x6e
+end
+
 # Reuse numeric-line storage without allocating a token array for each line.
-function parsedataline!(values::Vector{Float64}, line::String)
+# With `allownan`, a `nan` token is stored as NaN instead of being rejected.
+function parsedataline!(values::Vector{Float64}, line::String, allownan::Bool=false)
     empty!(values)
     for token in eachsplit(line)
-        push!(values, parsedecimal(token, line))
+        push!(values, allownan && isnantoken(token) ? NaN : parsedecimal(token, line))
     end
     return values
 end

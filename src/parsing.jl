@@ -1,21 +1,22 @@
 """
-    touchstone_load(filename)
+    touchstone_load(filename; allownan=false)
 
 Read a Touchstone 1.0, 1.1, 2.0, or 2.1 file and return a [`TouchstoneFile`](@ref).
 Network frequencies `f` are in Hz and network parameters `N` use physical
 units. Noise frequencies retain the file unit; noise resistance is in ohms.
 
 The number of ports is determined from the file contents. No particular
-filename extension is required. See [`touchstone_parse`](@ref) to read from IO.
+filename extension is required. See [`touchstone_parse`](@ref) to read from IO,
+and for `allownan`, which reads `nan` network values as `NaN`.
 """
-function touchstone_load(filename)
+function touchstone_load(filename; allownan::Bool=false)
     open(filename, "r") do io
-        return touchstone_parse(io)
+        return touchstone_parse(io; allownan)
     end
 end
 
 """
-    touchstone_parse(io::IO)
+    touchstone_parse(io::IO; allownan=false)
 
 Read Touchstone data from a seekable stream `io` at its current position and
 return a [`TouchstoneFile`](@ref). The stream remains open, and an existing
@@ -28,6 +29,14 @@ use physical units, as for
 Accept LF, CRLF, or CR line endings and an optional leading UTF-8 byte order
 mark. Text is decoded as UTF-8 when valid, or as Latin-1 otherwise.
 
+Numbers require decimal syntax. The Touchstone specifications do not define
+a token for an undefined value, but some programs write `nan` for a network
+parameter that is undefined at a frequency. Set `allownan=true` to read `nan`
+(any letter case, optional sign) in network data as `NaN`; a complex entry with
+an undefined component is `NaN + NaN*im`. Frequencies, noise data, and
+reference values must still be finite, and `inf` is rejected. A
+[`TouchstoneFile`](@ref) containing `NaN` cannot be written.
+
 # Examples
 ```jldoctest
 julia> io = IOBuffer("# MHz S RI R 50\\n2.0 0.5 -0.25");
@@ -39,16 +48,21 @@ julia> ts.f, ts.N[1, 1, 1]
 
 julia> ts.frequencyunit
 "mhz"
+
+julia> io = IOBuffer("# GHz S MA R 50\\n1.0 0.5 10\\n2.0 nan nan");
+
+julia> Touchstone.touchstone_parse(io; allownan=true).N[1, 1, 2]
+NaN + NaN*im
 ```
 """
-function touchstone_parse(io::IO)
+function touchstone_parse(io::IO; allownan::Bool=false)
     readereof(io) && error(lazy"Input is empty and thus not a valid touchstone file.")
     # A UTF-8 byte order mark is not part of the first line.
     start = readerposition(io)
     read(io, 3) == UInt8[0xef, 0xbb, 0xbf] || seekreader!(io, start)
     reader = TouchstoneReader(io)
     try
-        return parsetouchstone(reader)
+        return parsetouchstone(reader, allownan)
     finally
         # Restore the caller's logical position after buffered lookahead,
         # including validation errors before the end of the input.
@@ -56,7 +70,7 @@ function touchstone_parse(io::IO)
     end
 end
 
-function parsetouchstone(io::TouchstoneReader)
+function parsetouchstone(io::TouchstoneReader, allownan::Bool=false)
 
     readoptionline = true
     optionline = TouchstoneOptionLine("Hz","S","MA",50.0)
@@ -193,7 +207,7 @@ function parsetouchstone(io::TouchstoneReader)
     # Version 2 has an explicit record width; only version 1 needs inference.
     width = version >= 2.0 ? recordwidth(numberofports, matrixformat) : 0
     records = NetworkRecords(io, comments, version, width,
-        numberoffrequencies, numberofnoisefrequencies)
+        numberoffrequencies, numberofnoisefrequencies, allownan)
     if !readnetworkrecord!(records)
         width == 0 && error("No network data.")
         error(lazy"[Number of Frequencies] is $(numberoffrequencies), the network data has 0.")
@@ -367,10 +381,11 @@ mutable struct NetworkRecords{I}
     values::Vector{Float64}
     pending::Bool
     finished::Bool
+    allownan::Bool
 end
-NetworkRecords(io, comments, version, width, expectedfrequencies, expectednoise) =
+NetworkRecords(io, comments, version, width, expectedfrequencies, expectednoise, allownan=false) =
     NetworkRecords(io, comments, Float64(version), width > 0, width,
-        expectedfrequencies, expectednoise, 0, -1.0, Float64[], Float64[], false, false)
+        expectedfrequencies, expectednoise, 0, -1.0, Float64[], Float64[], false, false, allownan)
 
 function finishnetworkrecord!(records, line="")
     isempty(records.record) && return false
@@ -413,7 +428,7 @@ function readnetworkrecord!(records)
             records.finished = true
             return finishnetworkrecord!(records)
         end
-        parsedataline!(values, line)
+        parsedataline!(values, line, records.allownan)
         if records.counted
             length(values) <= records.width - length(record) ||
                 error("Too many values in a network data record; each frequency must start a line.")
@@ -484,7 +499,7 @@ function decodenetworkrecords!(records, nports, encoding, symmetric)
         end
         k = count-offset
         frequencies[k] = decoderecord!(data, (k-1)*block,
-            nports, records.record, encoding, symmetric)
+            nports, records.record, encoding, symmetric, records.allownan)
         readnetworkrecord!(records) || break
     end
     count = records.count
