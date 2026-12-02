@@ -287,14 +287,17 @@ end
 
 # Decode into column-major physical storage. Triangular records use transpose
 # symmetry, including for complex entries; they are not Hermitian matrices.
-function decoderecord!(data, offset, nports, record, encoding, symmetric)
+# With `allownan`, an entry with an undefined (NaN) component is undefined.
+function decoderecord!(data, offset, nports, record, encoding, symmetric, allownan::Bool=false)
     (; indices, scales, fmt, units) = encoding
     f = record[1] * units
     isfinite(f) ||
         error(lazy"The network frequency $(record[1]) $(encoding.unit) overflows in Hz.")
     for n in eachindex(indices)
         power, resistance, logR = entryscale(scales, n)
-        z = decodeentry(record[2n], record[2n+1], power, resistance, logR, fmt)
+        a, b = record[2n], record[2n+1]
+        z = allownan && (isnan(a) || isnan(b)) ? complex(NaN, NaN) :
+            decodeentry(a, b, power, resistance, logR, fmt)
         i, j = Tuple(indices[n])
         data[offset + i + (j-1)*nports] = z
         symmetric && (data[offset + j + (i-1)*nports] = z)

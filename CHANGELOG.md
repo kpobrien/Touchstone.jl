@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `touchstone_load` and `touchstone_parse` accept `allownan=true` to read a
+  `nan` network parameter value as `NaN`, as written by some field solvers for
+  an undefined point. The default is unchanged: nonfinite values are rejected.
+  Frequencies, noise data, and reference values must be finite, `inf` is
+  rejected, and a `TouchstoneFile` containing `NaN` cannot be written.
+
 ## [0.2.0]
 
 ### Added
